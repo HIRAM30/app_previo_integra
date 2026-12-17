@@ -1,18 +1,21 @@
 // ============================================================
 // Integra Del Centro, S.C.
 // Desarrollado por: HIRAM JAFET VELAZQUEZ SANTANDER
-// screens/splash_screen.dart v4.0
+// screens/splash_screen.dart v4.2
 // Cambios:
-//   - Barra de progreso lineal 0 → 100 % (reemplaza la rueda)
+//   - Barra de progreso lineal 0 → 100 % fluida y rápida
 //   - Progreso REAL basado en los pasos de inicialización
-//   - Se eliminó la línea de versión del splash
+//   - Depuración automática de previos y fotos a 1 mes (30 días)
 // ============================================================
 
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'home_screen.dart';
 import 'nombre_usuario_screen.dart';
 import '../services/usuario_service.dart';
+import '../services/foto_storage_service.dart';
+import '../services/drive_backup_service.dart';
 
 class SplashScreen extends StatefulWidget {
   const SplashScreen({super.key});
@@ -49,11 +52,11 @@ class _SplashScreenState extends State<SplashScreen>
   Future<void> _avanzarA(double target, String mensaje) async {
     if (!mounted) return;
     setState(() => _mensaje = mensaje);
-    const pasos = 12;
+    const pasos = 4;
     final delta = (target - _progreso) / pasos;
     for (int i = 0; i < pasos; i++) {
       if (!mounted) return;
-      await Future.delayed(const Duration(milliseconds: 22));
+      await Future.delayed(const Duration(milliseconds: 12));
       setState(() => _progreso = (_progreso + delta).clamp(0.0, 1.0));
     }
     if (mounted) setState(() => _progreso = target);
@@ -64,23 +67,31 @@ class _SplashScreenState extends State<SplashScreen>
       await _avanzarA(0.10, 'Preparando almacenamiento...');
       await Hive.initFlutter();
 
-      await _avanzarA(0.25, 'Abriendo previos...');
+      await _avanzarA(0.30, 'Abriendo previos...');
       await Hive.openBox('previos');
 
-      await _avanzarA(0.45, 'Abriendo reportes...');
+      await _avanzarA(0.50, 'Abriendo reportes...');
       await Hive.openBox('reportes');
 
-      await _avanzarA(0.60, 'Abriendo borradores...');
+      await _avanzarA(0.70, 'Abriendo borradores...');
       await Hive.openBox('previos_borrador');
 
-      await _avanzarA(0.75, 'Cargando configuración...');
+      await _avanzarA(0.85, 'Cargando configuración...');
       await Hive.openBox('config');
 
-      await _avanzarA(0.90, 'Verificando usuario...');
+      // Inicializar respaldo en Google Drive y depuración (>30 días) en segundo plano
+      unawaited(
+        Future<void>(() async {
+          await DriveBackupService.inicializar();
+          await FotoStorageService.depurarFotosAntiguas();
+        }),
+      );
+
+      await _avanzarA(0.95, 'Verificando usuario...');
       final tieneNombre = UsuarioService.tieneNombre;
 
       await _avanzarA(1.00, 'Listo');
-      await Future.delayed(const Duration(milliseconds: 250));
+      await Future.delayed(const Duration(milliseconds: 100));
 
       if (!mounted) return;
       Navigator.pushReplacement(

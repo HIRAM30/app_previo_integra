@@ -20,6 +20,9 @@ import 'package:image_picker/image_picker.dart';
 import '../utils/image_helper.dart';
 import '../widgets/seccion_header.dart';
 import '../services/usuario_service.dart';
+import '../services/foto_storage_service.dart';
+import '../services/drive_backup_service.dart';
+import 'camara_continua_screen.dart';
 
 const String _kBorradorBoxName = 'previos_borrador';
 const String _kBorradorKey = 'actual';
@@ -315,18 +318,6 @@ class _NuevoPrevioScreenState extends State<NuevoPrevioScreen>
     } catch (_) {}
   }
 
-  String _getNombreDestino(String id) {
-    for (final s in _secciones) {
-      if (s['id'] == id) return '${s['nombre']} (Seccion)';
-    }
-    for (int i = 0; i < _partidas.length; i++) {
-      if (_partidas[i]['id'] == id) {
-        return 'Partida ${i + 1}: ${_partidas[i]['nombre']}';
-      }
-    }
-    return 'Sin destino';
-  }
-
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
@@ -546,31 +537,111 @@ class _NuevoPrevioScreenState extends State<NuevoPrevioScreen>
   // FOTOS
   // ═══════════════════════════════════════════════════════════
 
+  /// Abre la cámara continua integrada directamente en 1 toque (sin sheet intermedio
+  /// y sin pantalla de confirmación/"palomita" entre fotos).
+  Future<void> _abrirCamaraDirecta({
+    String tipoInicial = 'Mercancia',
+    String descripcionInicial = '',
+  }) async {
+    if (_destinoActivoId == null) {
+      _snack('Selecciona primero una Seccion o Partida');
+      return;
+    }
+    final destinoId = _destinoActivoId!;
+    final destinoNombre = _destinoActivoNombre ?? 'Partida';
+    int agregadas = 0;
+
+    await Navigator.push<int>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => CamaraContinuaScreen(
+          destinoNombre: destinoNombre,
+          tipoInicial: tipoInicial,
+          descripcionInicial: descripcionInicial,
+          onFotoGuardada: (File file, String tipo, String desc) {
+            agregadas++;
+            // Mutamos en memoria sin reconstruir toda la pantalla oculta en cada disparo
+            _fotos.add({
+              'file': file,
+              'ruta': file.path,
+              'tipo': tipo,
+              'descripcion': desc,
+              'bloqueId': destinoId,
+            });
+            _marcarDirty();
+          },
+          onFotoEliminada: (String ruta) {
+            final idx = _fotos.lastIndexWhere(
+              (f) => (f['ruta'] ?? (f['file'] as File).path) == ruta,
+            );
+            if (idx >= 0) {
+              _fotos.removeAt(idx);
+              if (agregadas > 0) agregadas--;
+              _marcarDirty();
+            }
+          },
+          onTipoDetectado: (ruta, tipoDetectado) {
+            final idx = _fotos.indexWhere(
+              (f) => (f['ruta'] ?? (f['file'] as File).path) == ruta,
+            );
+            if (idx >= 0) {
+              _fotos[idx]['tipo'] = tipoDetectado;
+              _fotos[idx]['tipoAuto'] = true;
+              if (mounted) setState(() {});
+              _marcarDirty();
+            }
+          },
+        ),
+      ),
+    );
+
+    if (!mounted) return;
+    setState(() {});
+    if (agregadas > 0) {
+      _snack(
+        agregadas == 1
+            ? 'Foto agregada a $destinoNombre'
+            : '$agregadas fotos agregadas a $destinoNombre',
+      );
+    }
+  }
+
   Future<void> _agregarFotos() async {
     if (_destinoActivoId == null) {
       _snack('Selecciona primero una Seccion o Partida');
       return;
     }
+    final destinoId = _destinoActivoId!;
     final destinoNombre = _destinoActivoNombre ?? 'Partida';
-    final int? agregadas = await showModalBottomSheet<int>(
+    int fotosAgregadas = 0;
+
+    await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (_) => _FotoContinuaSheet(
         destinoNombre: destinoNombre,
+        onAbrirCamaraContinua: (String tipo, String desc) async {
+          await _abrirCamaraDirecta(
+            tipoInicial: tipo,
+            descripcionInicial: desc,
+          );
+        },
         onFotoCapturada: (File file, String tipo, String desc) {
+          fotosAgregadas++;
           setState(() {
             _fotos.add({
               'file': file,
               'ruta': file.path,
               'tipo': tipo,
               'descripcion': desc,
-              'bloqueId': _destinoActivoId,
+              'bloqueId': destinoId,
             });
           });
           _marcarDirty();
         },
         onFotosCapturadas: (List<File> files, String tipo, String desc) {
+          fotosAgregadas += files.length;
           setState(() {
             for (final file in files) {
               _fotos.add({
@@ -578,7 +649,7 @@ class _NuevoPrevioScreenState extends State<NuevoPrevioScreen>
                 'ruta': file.path,
                 'tipo': tipo,
                 'descripcion': desc,
-                'bloqueId': _destinoActivoId,
+                'bloqueId': destinoId,
               });
             }
           });
@@ -586,8 +657,9 @@ class _NuevoPrevioScreenState extends State<NuevoPrevioScreen>
         },
         onTipoDetectado: (ruta, tipoDetectado) {
           setState(() {
-            final idx = _fotos.indexWhere((f) =>
-                (f['ruta'] ?? (f['file'] as File).path) == ruta);
+            final idx = _fotos.indexWhere(
+              (f) => (f['ruta'] ?? (f['file'] as File).path) == ruta,
+            );
             if (idx >= 0) {
               _fotos[idx]['tipo'] = tipoDetectado;
               _fotos[idx]['tipoAuto'] = true;
@@ -598,10 +670,12 @@ class _NuevoPrevioScreenState extends State<NuevoPrevioScreen>
       ),
     );
 
-    if (agregadas != null && agregadas > 0 && mounted) {
-      _snack(agregadas == 1
-          ? 'Foto agregada a $destinoNombre'
-          : '$agregadas fotos agregadas a $destinoNombre');
+    if (fotosAgregadas > 0 && mounted) {
+      _snack(
+        fotosAgregadas == 1
+            ? 'Foto agregada a $destinoNombre'
+            : '$fotosAgregadas fotos agregadas a $destinoNombre',
+      );
     }
   }
 
@@ -710,11 +784,17 @@ class _NuevoPrevioScreenState extends State<NuevoPrevioScreen>
         'bloques': todosLosBloques,
         'secciones': _secciones,
         'partidas': _partidas,
+        'driveRespaldado': false,
+        'driveFileIds': List<String>.from(
+          widget.previoEditar?['driveFileIds'] ?? const <String>[],
+        ),
       };
 
       await box.put(id, data);
       _guardadoConExito = true;
       await _borrarBorrador();
+      // Disparar respaldo automático del PDF hacia la carpeta mensual en Google Drive
+      unawaited(DriveBackupService.sincronizarPendientes());
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(widget.previoEditar != null
@@ -783,11 +863,41 @@ class _NuevoPrevioScreenState extends State<NuevoPrevioScreen>
   @override
   Widget build(BuildContext context) {
     final esEdicion = widget.previoEditar != null;
-    final docCount = _fotos
-        .where((f) => f['tipo'] != 'Mercancia' && f['tipo'] != 'Averia')
-        .length;
-    final avCount = _fotos.where((f) => f['tipo'] == 'Averia').length;
-    final mercCount = _fotos.where((f) => f['tipo'] == 'Mercancia').length;
+
+    // Pre-cálculo en una sola pasada O(N) para máxima fluidez (evita O(Partidas * Fotos))
+    int docCount = 0;
+    int avCount = 0;
+    int mercCount = 0;
+    final conteoPorBloque = <String, int>{};
+
+    for (final f in _fotos) {
+      final t = f['tipo'] as String? ?? 'Mercancia';
+      if (t == 'Mercancia') {
+        mercCount++;
+      } else if (t == 'Averia') {
+        avCount++;
+      } else {
+        docCount++;
+      }
+      final bId = f['bloqueId'] as String? ?? '';
+      if (bId.isNotEmpty) {
+        conteoPorBloque[bId] = (conteoPorBloque[bId] ?? 0) + 1;
+      }
+    }
+
+    final nombresDestino = <String, String>{};
+    for (final s in _secciones) {
+      final id = s['id'];
+      if (id != null) {
+        nombresDestino[id] = '${s['nombre']} (Seccion)';
+      }
+    }
+    for (int i = 0; i < _partidas.length; i++) {
+      final id = _partidas[i]['id'];
+      if (id != null) {
+        nombresDestino[id] = 'Partida ${i + 1}: ${_partidas[i]['nombre']}';
+      }
+    }
 
     return Scaffold(
       appBar: AppBar(
@@ -795,429 +905,658 @@ class _NuevoPrevioScreenState extends State<NuevoPrevioScreen>
         actions: [
           TextButton(
             onPressed: _isSaving ? null : _savePrevio,
-            child:
-                const Text('GUARDAR', style: TextStyle(color: Colors.white, fontSize: 16)),
+            child: const Text(
+              'GUARDAR',
+              style: TextStyle(color: Colors.white, fontSize: 16),
+            ),
           ),
         ],
       ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(16),
-        child:
-            Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          const SeccionHeader(titulo: 'DATOS', icono: Icons.local_shipping),
-          _campo(_referenciaCtrl, 'Master', Icons.tag,
-              hint: 'Numero de guia master o', mayusc: true),
-          _campo(_houseCtrl, 'House', Icons.numbers,
-              hint: 'Numero de la guia house', mayusc: true),
-          _campo(_clienteCtrl, 'Cliente', Icons.business,
-              hint: 'Nombre de empresa o cliente'),
-          _campo(_almacenCtrl, 'Almacen', Icons.warehouse,
-              hint: 'Nombre del almacen'),
-
-          const SizedBox(height: 14),
-          InkWell(
-            onTap: () => _mostrarSeleccionBultos(),
-            child: InputDecorator(
-              decoration: const InputDecoration(
-                labelText: 'Tipo de Bulto',
-                hintText: 'Selecciona los tipos de embalaje',
-                border: OutlineInputBorder(),
-                prefixIcon: Icon(Icons.inventory_2),
-                suffixIcon: Icon(Icons.arrow_drop_down),
-              ),
-              child: Text(
-                _tiposBultoSeleccionados.isEmpty
-                    ? 'Selecciona los tipos de embalaje'
-                    : _tiposBultoSeleccionados.join(', '),
-                style: TextStyle(
-                  fontSize: 14,
-                  color: _tiposBultoSeleccionados.isEmpty
-                      ? Colors.grey
-                      : Colors.black87,
-                ),
-              ),
-            ),
-          ),
-
-          Padding(
-            padding: const EdgeInsets.only(top: 14, bottom: 14),
-            child: TextField(
-              controller: _observacionesCtrl,
-              maxLines: 3,
-              decoration: const InputDecoration(
-                  labelText: 'Observaciones',
-                  hintText: 'Notas adicionales',
-                  border: OutlineInputBorder(),
-                  prefixIcon: Icon(Icons.notes)),
-            ),
-          ),
-          const Divider(),
-          const SizedBox(height: 12),
-
-          const SizedBox(height: 14),
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              border: Border.all(color: Colors.grey.shade300),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child:
-                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const Text('Viene con factura?',
-                  style:
-                      TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
-              const SizedBox(height: 8),
-              Row(children: [
-                Expanded(
-                  child: RadioListTile<String>(
-                    title: const Text('Si'),
-                    value: 'Si',
-                    groupValue: _vieneConFactura,
-                    onChanged: (val) {
-                      setState(() => _vieneConFactura = val);
-                      _marcarDirty();
-                    },
-                    activeColor: const Color(0xFF2596BE),
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
+      body: CustomScrollView(
+        cacheExtent: 600,
+        slivers: [
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+            sliver: SliverToBoxAdapter(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const SeccionHeader(
+                    titulo: 'DATOS',
+                    icono: Icons.local_shipping,
                   ),
-                ),
-                Expanded(
-                  child: RadioListTile<String>(
-                    title: const Text('No'),
-                    value: 'No',
-                    groupValue: _vieneConFactura,
-                    onChanged: (val) {
-                      setState(() => _vieneConFactura = val);
-                      _marcarDirty();
-                    },
-                    activeColor: const Color(0xFF2596BE),
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
+                  _campo(
+                    _referenciaCtrl,
+                    'Master',
+                    Icons.tag,
+                    hint: 'Numero de guia master o',
+                    mayusc: true,
                   ),
-                ),
-              ]),
-            ]),
-          ),
-
-          Row(children: [
-            const Icon(Icons.folder_outlined, color: Colors.orange, size: 22),
-            const SizedBox(width: 8),
-            const Expanded(
-                child: Text('Secciones (Guia, Factura, Bulto)',
-                    style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.bold,
-                        color: Colors.orange))),
-            IconButton(
-                onPressed: _nuevaSeccion,
-                icon: const Icon(Icons.add_circle,
-                    color: Colors.orange, size: 28)),
-          ]),
-          const SizedBox(height: 6),
-          if (_secciones.isEmpty)
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                  color: Colors.grey.shade50,
-                  borderRadius: BorderRadius.circular(8)),
-              child: const Text('Sin secciones',
-                  style: TextStyle(color: Colors.grey),
-                  textAlign: TextAlign.center),
-            )
-          else
-            ..._secciones.asMap().entries.map((e) => _buildCard(
-                  icon: Icons.folder_outlined,
-                  color: Colors.orange,
-                  nombre: e.value['nombre']!,
-                  informacion: e.value['informacion']!,
-                  cantFotos: _fotos
-                      .where((f) => f['bloqueId'] == e.value['id'])
-                      .length,
-                  tipo: 'SECCION',
-                  seleccionado: _destinoActivoId == e.value['id'],
-                  onSeleccionar: () => setState(() {
-                    _destinoActivoId = e.value['id'];
-                    _destinoActivoNombre = '${e.value['nombre']} (Seccion)';
-                  }),
-                  onFotos: () {
-                    _destinoActivoId = e.value['id'];
-                    _destinoActivoNombre = '${e.value['nombre']} (Seccion)';
-                    _agregarFotos();
-                  },
-                  onEditar: () => _editarSeccion(e.key),
-                  onEliminar: () => _eliminarSeccion(e.key),
-                )),
-          const SizedBox(height: 16),
-
-          Row(children: [
-            const Icon(Icons.inventory_2_outlined,
-                color: Colors.blue, size: 22),
-            const SizedBox(width: 8),
-            const Expanded(
-                child: Text('Partidas',
-                    style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.bold,
-                        color: Colors.blue))),
-            IconButton(
-                onPressed: _nuevaPartida,
-                icon:
-                    const Icon(Icons.add_circle, color: Colors.blue, size: 28)),
-          ]),
-          const SizedBox(height: 6),
-          if (_partidas.isEmpty)
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                  color: Colors.grey.shade50,
-                  borderRadius: BorderRadius.circular(8)),
-              child: const Text('Sin partidas',
-                  style: TextStyle(color: Colors.grey),
-                  textAlign: TextAlign.center),
-            )
-          else
-            ..._partidas.asMap().entries.map((e) => _buildCard(
-                  icon: Icons.inventory_2_outlined,
-                  color: Colors.blue,
-                  nombre: 'Partida ${e.key + 1}: ${e.value['nombre']!}',
-                  informacion: e.value['informacion']!,
-                  cantFotos: _fotos
-                      .where((f) => f['bloqueId'] == e.value['id'])
-                      .length,
-                  tipo: 'PARTIDA ${e.key + 1}',
-                  seleccionado: _destinoActivoId == e.value['id'],
-                  onSeleccionar: () => setState(() {
-                    _destinoActivoId = e.value['id'];
-                    _destinoActivoNombre =
-                        'Partida ${e.key + 1}: ${e.value['nombre']}';
-                  }),
-                  onFotos: () {
-                    _destinoActivoId = e.value['id'];
-                    _destinoActivoNombre =
-                        'Partida ${e.key + 1}: ${e.value['nombre']}';
-                    _agregarFotos();
-                  },
-                  onEditar: () => _editarPartida(e.key),
-                  onEliminar: () => _eliminarPartida(e.key),
-                )),
-          const Divider(),
-          const SizedBox(height: 12),
-
-          const SeccionHeader(
-              titulo: 'Fotografias', icono: Icons.photo_camera),
-          const SizedBox(height: 10),
-          Text(
-              'Total: ${_fotos.length}  o  Doc: $docCount  o  Averia: $avCount  o  Merc: $mercCount',
-              textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
-
-          if (_destinoActivoId != null) ...[
-            const SizedBox(height: 10),
-            Center(
-              child: ElevatedButton.icon(
-                icon: const Icon(Icons.add_a_photo, color: Colors.white, size: 18),
-                label: Text(
-                  'Agregar fotos a ${_destinoActivoNombre ?? 'Destino'}',
-                  style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 13,
-                      fontWeight: FontWeight.bold),
-                  overflow: TextOverflow.ellipsis,
-                ),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF2596BE),
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8)),
-                ),
-                onPressed: _agregarFotos,
-              ),
-            ),
-          ],
-
-          if (_fotos.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Container(
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                  color: Colors.amber.shade50,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: Colors.amber.shade300)),
-              child: Row(children: [
-                Icon(Icons.swap_vert,
-                    size: 18, color: Colors.amber.shade800),
-                const SizedBox(width: 8),
-                Expanded(
-                    child:
-                        Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text('Manten presionada una foto para reordenarla',
-                      style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold,
-                          color: Colors.amber.shade900)),
-                  Text('Toca una foto para editar su descripcion',
-                      style: TextStyle(
-                          fontSize: 11, color: Colors.amber.shade800)),
-                ])),
-              ]),
-            ),
-            const SizedBox(height: 10),
-            ReorderableListView.builder(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              buildDefaultDragHandles: false,
-              itemCount: _fotos.length,
-              onReorder: (oldIndex, newIndex) {
-                setState(() {
-                  if (newIndex > oldIndex) newIndex--;
-                  final item = _fotos.removeAt(oldIndex);
-                  _fotos.insert(newIndex, item);
-                });
-                _marcarDirty();
-              },
-              itemBuilder: (context, index) {
-                final f = _fotos[index];
-                final tipo = f['tipo'] as String;
-                final desc = f['descripcion'] as String? ?? '';
-                final color = _colorTipo(tipo);
-                final destinoNombre =
-                    _getNombreDestino(f['bloqueId'] as String? ?? '');
-
-                return Padding(
-                  key: ValueKey('foto_$index'),
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: RepaintBoundary(
-                    child: Card(
-                      elevation: 2,
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10),
-                          side: BorderSide(color: color, width: 2)),
-                      child: Row(children: [
-                        Container(
-                            width: 36,
-                            height: 100,
-                            decoration: BoxDecoration(
-                                color: color.withValues(alpha: 0.12),
-                                borderRadius: const BorderRadius.horizontal(
-                                    left: Radius.circular(10))),
-                            child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Text('${index + 1}',
-                                      style: TextStyle(
-                                          fontSize: 16,
-                                          fontWeight: FontWeight.bold,
-                                          color: color)),
-                                  ReorderableDragStartListener(
-                                      index: index,
-                                      child: Icon(Icons.drag_indicator,
-                                          color: color.withValues(alpha: 0.7),
-                                          size: 20)),
-                                ])),
-                        GestureDetector(
-                          onTap: () => _editarDescripcion(index),
-                          child: ClipRRect(
-                            child: Image.file(
-                              f['file'] as File,
-                              width: 90,
-                              height: 100,
-                              fit: BoxFit.cover,
-                              cacheWidth: 180,
-                              cacheHeight: 200,
-                            ),
-                          ),
+                  _campo(
+                    _houseCtrl,
+                    'House',
+                    Icons.numbers,
+                    hint: 'Numero de la guia house',
+                    mayusc: true,
+                  ),
+                  _campo(
+                    _clienteCtrl,
+                    'Cliente',
+                    Icons.business,
+                    hint: 'Nombre de empresa o cliente',
+                  ),
+                  _campo(
+                    _almacenCtrl,
+                    'Almacen',
+                    Icons.warehouse,
+                    hint: 'Nombre del almacen',
+                  ),
+                  const SizedBox(height: 14),
+                  InkWell(
+                    onTap: _mostrarSeleccionBultos,
+                    child: InputDecorator(
+                      decoration: const InputDecoration(
+                        labelText: 'Tipo de Bulto',
+                        hintText: 'Selecciona los tipos de embalaje',
+                        border: OutlineInputBorder(),
+                        prefixIcon: Icon(Icons.inventory_2),
+                        suffixIcon: Icon(Icons.arrow_drop_down),
+                      ),
+                      child: Text(
+                        _tiposBultoSeleccionados.isEmpty
+                            ? 'Selecciona los tipos de embalaje'
+                            : _tiposBultoSeleccionados.join(', '),
+                        style: TextStyle(
+                          fontSize: 14,
+                          color: _tiposBultoSeleccionados.isEmpty
+                              ? Colors.grey
+                              : Colors.black87,
                         ),
-                        Expanded(
-                          child: GestureDetector(
-                            onTap: () => _editarDescripcion(index),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 12, vertical: 8),
-                              child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 8, vertical: 3),
-                                      decoration: BoxDecoration(
-                                          color: color.withValues(alpha: 0.15),
-                                          borderRadius:
-                                              BorderRadius.circular(12),
-                                          border: Border.all(
-                                              color:
-                                                  color.withValues(alpha: 0.5))),
-                                      child: Text(tipo,
-                                          style: TextStyle(
-                                              fontSize: 11,
-                                              fontWeight: FontWeight.bold,
-                                              color: color)),
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Text(destinoNombre,
-                                        style: TextStyle(
-                                            fontSize: 8,
-                                            color: Colors.grey.shade500)),
-                                    const SizedBox(height: 2),
-                                    if (desc.isNotEmpty)
-                                      Text(desc,
-                                          style: const TextStyle(
-                                              fontSize: 12,
-                                              color: Colors.black87),
-                                          maxLines: 2,
-                                          overflow: TextOverflow.ellipsis)
-                                    else
-                                      Row(children: [
-                                        Icon(Icons.edit,
-                                            size: 12,
-                                            color: Colors.grey.shade400),
-                                        const SizedBox(width: 4),
-                                        Text('Toca para agregar descripcion',
-                                            style: TextStyle(
-                                                fontSize: 11,
-                                                color: Colors.grey.shade400,
-                                                fontStyle: FontStyle.italic)),
-                                      ]),
-                                  ]),
-                            ),
-                          ),
-                        ),
-                        IconButton(
-                            icon: const Icon(Icons.delete_outline,
-                                color: Colors.red, size: 22),
-                            onPressed: () => _removePhoto(index)),
-                      ]),
+                      ),
                     ),
                   ),
-                );
-              },
+                  Padding(
+                    padding: const EdgeInsets.only(top: 14, bottom: 14),
+                    child: TextField(
+                      controller: _observacionesCtrl,
+                      maxLines: 3,
+                      onChanged: (_) => _marcarDirty(),
+                      decoration: const InputDecoration(
+                        labelText: 'Observaciones',
+                        hintText: 'Notas adicionales',
+                        border: OutlineInputBorder(),
+                        prefixIcon: Icon(Icons.notes),
+                      ),
+                    ),
+                  ),
+                  const Divider(),
+                  const SizedBox(height: 26),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      border: Border.all(color: Colors.grey.shade300),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Viene con factura?',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: RadioListTile<String>(
+                                title: const Text('Si'),
+                                value: 'Si',
+                                groupValue: _vieneConFactura,
+                                onChanged: (val) {
+                                  setState(() => _vieneConFactura = val);
+                                  _marcarDirty();
+                                },
+                                activeColor: const Color(0xFF2596BE),
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                              ),
+                            ),
+                            Expanded(
+                              child: RadioListTile<String>(
+                                title: const Text('No'),
+                                value: 'No',
+                                groupValue: _vieneConFactura,
+                                onChanged: (val) {
+                                  setState(() => _vieneConFactura = val);
+                                  _marcarDirty();
+                                },
+                                activeColor: const Color(0xFF2596BE),
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.folder_outlined,
+                        color: Colors.orange,
+                        size: 22,
+                      ),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          'Secciones (Guia, Factura, Bulto)',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.orange,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: _nuevaSeccion,
+                        icon: const Icon(
+                          Icons.add_circle,
+                          color: Colors.orange,
+                          size: 28,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  if (_secciones.isEmpty)
+                    Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: Colors.grey.shade50,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: const Text(
+                        'Sin secciones',
+                        style: TextStyle(color: Colors.grey),
+                        textAlign: TextAlign.center,
+                      ),
+                    )
+                  else
+                    ..._secciones.asMap().entries.map((e) {
+                      final secId = e.value['id']!;
+                      final secNombre = '${e.value['nombre']} (Seccion)';
+                      return _buildCard(
+                        icon: Icons.folder_outlined,
+                        color: Colors.orange,
+                        nombre: e.value['nombre']!,
+                        informacion: e.value['informacion']!,
+                        cantFotos: conteoPorBloque[secId] ?? 0,
+                        tipo: 'SECCION',
+                        seleccionado: _destinoActivoId == secId,
+                        onSeleccionar: () => setState(() {
+                          _destinoActivoId = secId;
+                          _destinoActivoNombre = secNombre;
+                        }),
+                        onCamaraRapida: () {
+                          _destinoActivoId = secId;
+                          _destinoActivoNombre = secNombre;
+                          _abrirCamaraDirecta(tipoInicial: 'Documento');
+                        },
+                        onFotos: () {
+                          _destinoActivoId = secId;
+                          _destinoActivoNombre = secNombre;
+                          _agregarFotos();
+                        },
+                        onEditar: () => _editarSeccion(e.key),
+                        onEliminar: () => _eliminarSeccion(e.key),
+                      );
+                    }),
+                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.inventory_2_outlined,
+                        color: Colors.blue,
+                        size: 22,
+                      ),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          'Partidas',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.blue,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: _nuevaPartida,
+                        icon: const Icon(
+                          Icons.add_circle,
+                          color: Colors.blue,
+                          size: 28,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  if (_partidas.isEmpty)
+                    Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: Colors.grey.shade50,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: const Text(
+                        'Sin partidas',
+                        style: TextStyle(color: Colors.grey),
+                        textAlign: TextAlign.center,
+                      ),
+                    )
+                  else
+                    ..._partidas.asMap().entries.map((e) {
+                      final partId = e.value['id']!;
+                      final partNombre =
+                          'Partida ${e.key + 1}: ${e.value['nombre']}';
+                      return _buildCard(
+                        icon: Icons.inventory_2_outlined,
+                        color: Colors.blue,
+                        nombre: partNombre,
+                        informacion: e.value['informacion']!,
+                        cantFotos: conteoPorBloque[partId] ?? 0,
+                        tipo: 'PARTIDA ${e.key + 1}',
+                        seleccionado: _destinoActivoId == partId,
+                        onSeleccionar: () => setState(() {
+                          _destinoActivoId = partId;
+                          _destinoActivoNombre = partNombre;
+                        }),
+                        onCamaraRapida: () {
+                          _destinoActivoId = partId;
+                          _destinoActivoNombre = partNombre;
+                          _abrirCamaraDirecta(tipoInicial: 'Mercancia');
+                        },
+                        onFotos: () {
+                          _destinoActivoId = partId;
+                          _destinoActivoNombre = partNombre;
+                          _agregarFotos();
+                        },
+                        onEditar: () => _editarPartida(e.key),
+                        onEliminar: () => _eliminarPartida(e.key),
+                      );
+                    }),
+                  const Divider(),
+                  const SizedBox(height: 12),
+                  const SeccionHeader(
+                    titulo: 'Fotografias',
+                    icono: Icons.photo_camera,
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    'Total: ${_fotos.length}  o  Doc: $docCount  o  Averia: $avCount  o  Merc: $mercCount',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  if (_destinoActivoId != null) ...[
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          flex: 3,
+                          child: ElevatedButton.icon(
+                            icon: const Icon(
+                              Icons.photo_camera,
+                              color: Colors.white,
+                              size: 18,
+                            ),
+                            label: Text(
+                              'Camara continua (${_destinoActivoNombre ?? 'Destino'})',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFF2596BE),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 12,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                            ),
+                            onPressed: () => _abrirCamaraDirecta(),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          flex: 2,
+                          child: OutlinedButton.icon(
+                            icon: const Icon(
+                              Icons.photo_library_outlined,
+                              color: Color(0xFF2596BE),
+                              size: 18,
+                            ),
+                            label: const Text(
+                              'Galeria / Tipo',
+                              style: TextStyle(
+                                color: Color(0xFF2596BE),
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            style: OutlinedButton.styleFrom(
+                              side: const BorderSide(
+                                color: Color(0xFF2596BE),
+                                width: 1.5,
+                              ),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 12,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                            ),
+                            onPressed: _agregarFotos,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                  if (_fotos.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.amber.shade50,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: Colors.amber.shade300),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.swap_vert,
+                            size: 18,
+                            color: Colors.amber.shade800,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Manten presionada una foto o arrastra el icono para reordenarla',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.bold,
+                                    color: Colors.amber.shade900,
+                                  ),
+                                ),
+                                Text(
+                                  'Toca una foto para editar su descripcion',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: Colors.amber.shade800,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                ],
+              ),
             ),
-          ],
-          const SizedBox(height: 28),
-          ElevatedButton(
-            onPressed: _isSaving ? null : _savePrevio,
-            style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.green,
-                padding: const EdgeInsets.symmetric(vertical: 16),
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10))),
-            child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-              const Icon(Icons.save_alt, color: Colors.white, size: 24),
-              const SizedBox(width: 10),
-              Text(
-                  _isSaving
-                      ? 'Guardando...'
-                      : esEdicion
-                          ? 'Actualizar Previo'
-                          : 'Guardar Previo',
-                  style: const TextStyle(fontSize: 18, color: Colors.white)),
-            ]),
           ),
-          const SizedBox(height: 20),
-        ]),
+
+          // Lista virtualizada (SliverReorderableList) — fluida aun con 600+ fotos
+          if (_fotos.isNotEmpty)
+            SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              sliver: SliverReorderableList(
+                itemCount: _fotos.length,
+                onReorder: (oldIndex, newIndex) {
+                  setState(() {
+                    if (newIndex > oldIndex) newIndex--;
+                    final item = _fotos.removeAt(oldIndex);
+                    _fotos.insert(newIndex, item);
+                  });
+                  _marcarDirty();
+                },
+                itemBuilder: (context, index) {
+                  final f = _fotos[index];
+                  final file = f['file'] as File;
+                  final tipo = f['tipo'] as String;
+                  final desc = f['descripcion'] as String? ?? '';
+                  final color = _colorTipo(tipo);
+                  final bId = f['bloqueId'] as String? ?? '';
+                  final destinoNombre = nombresDestino[bId] ?? 'Sin destino';
+
+                  return ReorderableDelayedDragStartListener(
+                    key: ObjectKey(f),
+                    index: index,
+                    child: Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: RepaintBoundary(
+                        child: Material(
+                          color: Colors.transparent,
+                          child: Card(
+                            elevation: 2,
+                            margin: EdgeInsets.zero,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                              side: BorderSide(color: color, width: 2),
+                            ),
+                            child: Row(
+                              children: [
+                                Container(
+                                  width: 36,
+                                  height: 100,
+                                  decoration: BoxDecoration(
+                                    color: color.withValues(alpha: 0.12),
+                                    borderRadius: const BorderRadius.horizontal(
+                                      left: Radius.circular(10),
+                                    ),
+                                  ),
+                                  child: Column(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Text(
+                                        '${index + 1}',
+                                        style: TextStyle(
+                                          fontSize: 15,
+                                          fontWeight: FontWeight.bold,
+                                          color: color,
+                                        ),
+                                      ),
+                                      ReorderableDragStartListener(
+                                        index: index,
+                                        child: Icon(
+                                          Icons.drag_indicator,
+                                          color: color.withValues(alpha: 0.7),
+                                          size: 20,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                GestureDetector(
+                                  onTap: () => _editarDescripcion(index),
+                                  child: ClipRRect(
+                                    child: Image.file(
+                                      file,
+                                      width: 90,
+                                      height: 100,
+                                      fit: BoxFit.cover,
+                                      cacheWidth: 180,
+                                      gaplessPlayback: true,
+                                      filterQuality: FilterQuality.low,
+                                      errorBuilder: (_, __, ___) => Container(
+                                        width: 90,
+                                        height: 100,
+                                        color: Colors.grey.shade200,
+                                        child: const Icon(
+                                          Icons.broken_image,
+                                          color: Colors.grey,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                Expanded(
+                                  child: GestureDetector(
+                                    onTap: () => _editarDescripcion(index),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 12,
+                                        vertical: 8,
+                                      ),
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.center,
+                                        children: [
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 8,
+                                              vertical: 3,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: color.withValues(
+                                                alpha: 0.15,
+                                              ),
+                                              borderRadius:
+                                                  BorderRadius.circular(12),
+                                              border: Border.all(
+                                                color: color.withValues(
+                                                  alpha: 0.5,
+                                                ),
+                                              ),
+                                            ),
+                                            child: Text(
+                                              tipo,
+                                              style: TextStyle(
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.bold,
+                                                color: color,
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            destinoNombre,
+                                            style: TextStyle(
+                                              fontSize: 9,
+                                              color: Colors.grey.shade600,
+                                            ),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                          const SizedBox(height: 2),
+                                          if (desc.isNotEmpty)
+                                            Text(
+                                              desc,
+                                              style: const TextStyle(
+                                                fontSize: 12,
+                                                color: Colors.black87,
+                                              ),
+                                              maxLines: 2,
+                                              overflow: TextOverflow.ellipsis,
+                                            )
+                                          else
+                                            Row(
+                                              children: [
+                                                Icon(
+                                                  Icons.edit,
+                                                  size: 12,
+                                                  color: Colors.grey.shade400,
+                                                ),
+                                                const SizedBox(width: 4),
+                                                Text(
+                                                  'Toca para agregar descripcion',
+                                                  style: TextStyle(
+                                                    fontSize: 11,
+                                                    color: Colors.grey.shade400,
+                                                    fontStyle: FontStyle.italic,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                IconButton(
+                                  icon: const Icon(
+                                    Icons.delete_outline,
+                                    color: Colors.red,
+                                    size: 22,
+                                  ),
+                                  onPressed: () => _removePhoto(index),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 20, 16, 36),
+            sliver: SliverToBoxAdapter(
+              child: ElevatedButton(
+                onPressed: _isSaving ? null : _savePrevio,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.green,
+                  padding: const EdgeInsets.symmetric(vertical: 16),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    const Icon(Icons.save_alt, color: Colors.white, size: 24),
+                    const SizedBox(width: 10),
+                    Text(
+                      _isSaving
+                          ? 'Guardando...'
+                          : esEdicion
+                              ? 'Actualizar Previo'
+                              : 'Guardar Previo',
+                      style: const TextStyle(fontSize: 18, color: Colors.white),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1231,6 +1570,7 @@ class _NuevoPrevioScreenState extends State<NuevoPrevioScreen>
     required String tipo,
     required bool seleccionado,
     required VoidCallback onSeleccionar,
+    required VoidCallback onCamaraRapida,
     required VoidCallback onFotos,
     required VoidCallback onEditar,
     required VoidCallback onEliminar,
@@ -1244,66 +1584,116 @@ class _NuevoPrevioScreenState extends State<NuevoPrevioScreen>
           color: seleccionado ? color.withValues(alpha: 0.08) : Colors.white,
           borderRadius: BorderRadius.circular(8),
           border: Border.all(
-              color: seleccionado ? color : Colors.grey.shade200,
-              width: seleccionado ? 2 : 1),
+            color: seleccionado ? color : Colors.grey.shade200,
+            width: seleccionado ? 2 : 1,
+          ),
         ),
-        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Container(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Container(
               width: 32,
               height: 32,
               decoration: BoxDecoration(
-                  color: color.withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(6)),
-              child: Icon(icon, color: color, size: 18)),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Row(children: [
-                Expanded(
-                    child: Text(nombre,
-                        style: TextStyle(
+                color: color.withValues(alpha: 0.15),
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Icon(icon, color: color, size: 18),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          nombre,
+                          style: TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.bold,
-                            color: color))),
-                Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(
-                        color: color.withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(10)),
-                    child: Text(tipo,
-                        style: TextStyle(
+                            color: color,
+                          ),
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: color.withValues(alpha: 0.15),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          tipo,
+                          style: TextStyle(
                             fontSize: 8,
                             fontWeight: FontWeight.bold,
-                            color: color))),
-              ]),
-              if (informacion.isNotEmpty)
-                Text(informacion,
-                    style: const TextStyle(fontSize: 11, color: Colors.grey)),
-              const SizedBox(height: 2),
-              Text('$cantFotos fotos',
-                  style: const TextStyle(fontSize: 10, color: Colors.grey)),
-            ]),
-          ),
-          Column(children: [
-            IconButton(
-                tooltip: 'Fotos',
-                visualDensity: VisualDensity.compact,
-                onPressed: onFotos,
-                icon: Icon(Icons.add_a_photo, size: 18, color: color)),
-            IconButton(
-                tooltip: 'Editar',
-                visualDensity: VisualDensity.compact,
-                onPressed: onEditar,
-                icon: const Icon(Icons.edit, size: 16, color: Colors.grey)),
-            IconButton(
-                tooltip: 'Eliminar',
-                visualDensity: VisualDensity.compact,
-                onPressed: onEliminar,
-                icon: const Icon(Icons.delete_outline,
-                    size: 18, color: Colors.red)),
-          ]),
-        ]),
+                            color: color,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (informacion.isNotEmpty)
+                    Text(
+                      informacion,
+                      style: const TextStyle(fontSize: 11, color: Colors.grey),
+                    ),
+                  const SizedBox(height: 2),
+                  Text(
+                    '$cantFotos fotos',
+                    style: const TextStyle(fontSize: 10, color: Colors.grey),
+                  ),
+                ],
+              ),
+            ),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  tooltip: 'Camara continua rapida',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: onCamaraRapida,
+                  icon: Icon(Icons.photo_camera, size: 20, color: color),
+                ),
+                IconButton(
+                  tooltip: 'Galeria y opciones',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: onFotos,
+                  icon: Icon(
+                    Icons.photo_library_outlined,
+                    size: 18,
+                    color: color.withValues(alpha: 0.85),
+                  ),
+                ),
+              ],
+            ),
+            Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  tooltip: 'Editar',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: onEditar,
+                  icon: const Icon(Icons.edit, size: 16, color: Colors.grey),
+                ),
+                IconButton(
+                  tooltip: 'Eliminar',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: onEliminar,
+                  icon: const Icon(
+                    Icons.delete_outline,
+                    size: 18,
+                    color: Colors.red,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1333,6 +1723,8 @@ class _NuevoPrevioScreenState extends State<NuevoPrevioScreen>
 // ═══════════════════════════════════════════════════════════
 class _FotoContinuaSheet extends StatefulWidget {
   final String destinoNombre;
+  final Future<void> Function(String tipo, String descripcion)?
+      onAbrirCamaraContinua;
   final Function(File file, String tipo, String descripcion) onFotoCapturada;
   final Function(List<File> files, String tipo, String descripcion)?
       onFotosCapturadas;
@@ -1340,6 +1732,7 @@ class _FotoContinuaSheet extends StatefulWidget {
 
   const _FotoContinuaSheet({
     required this.destinoNombre,
+    this.onAbrirCamaraContinua,
     required this.onFotoCapturada,
     this.onFotosCapturadas,
     this.onTipoDetectado,
@@ -1367,74 +1760,72 @@ class _FotoContinuaSheetState extends State<_FotoContinuaSheet> {
     return Colors.orange.shade700;
   }
 
-  /// Toma una foto con la cámara y la agrega inmediatamente sin pedir confirmación.
+  /// Toma UNA foto con la cámara y regresa al sheet.
+  /// Single-shot: cada toque del botón abre la cámara UNA vez.
+  /// El sheet permanece abierto para seguir tomando fotos.
+  /// El usuario cierra el sheet con "Cancelar" cuando termina la partida.
   Future<void> _tomarFotoCamara() async {
     if (_cargando) return;
     setState(() {
       _cargando = true;
-      _mensajeCarga = 'Abriendo cámara...';
+      _mensajeCarga = 'Abriendo camara...';
     });
+
     try {
+      // Pre-cargar directorio para que el guardado sea instantáneo
+      await FotoStorageService.obtenerDirectorioFotos();
+
       final picker = ImagePicker();
-      final picked = await picker.pickImage(
+      final XFile? picked = await picker.pickImage(
         source: ImageSource.camera,
-        imageQuality: _tipo == 'Documento' ? 92 : 82,
+        imageQuality: _tipo == 'Documento' ? 90 : 80,
         maxWidth: _tipo == 'Documento' ? 1800 : 1600,
         maxHeight: _tipo == 'Documento' ? 1800 : 1600,
       );
-      if (picked == null) {
-        if (mounted) setState(() => _cargando = false);
-        return;
+
+      // Si picked == null el usuario presionó Atrás en la cámara:
+      // simplemente volvemos al sheet, NO cerramos nada.
+      if (picked == null || !mounted) return;
+
+      setState(() => _mensajeCarga = 'Guardando foto...');
+
+      final archivoFinal = await FotoStorageService.guardarFotoPermanente(
+        File(picked.path),
+        prefijo: _tipo.toLowerCase(),
+      );
+
+      if (!mounted) return;
+
+      // Entregar la foto a la partida en tiempo real
+      final desc = _descCtrl.text.trim();
+      widget.onFotoCapturada(archivoFinal, _tipo, desc);
+
+      if (_tipo == 'Documento' && widget.onTipoDetectado != null) {
+        final rutaParaCallback = archivoFinal.path;
+        final cb = widget.onTipoDetectado!;
+        ImageHelper.detectarTipoEnBackground(
+          archivoFinal,
+          onResultado: (tipoDetectado) => cb(rutaParaCallback, tipoDetectado),
+        );
       }
-
-      if (mounted) {
-        setState(() => _mensajeCarga = 'Procesando foto...');
-      }
-
-      final original = File(picked.path);
-      File? processed;
-      if (_tipo == 'Documento') {
-        processed = await ImageHelper.compressDocument(original);
-      } else {
-        processed = await ImageHelper.compressImage(original);
-      }
-
-      if (processed != null) {
-        final desc = _descCtrl.text.trim();
-        widget.onFotoCapturada(processed, _tipo, desc);
-
-        if (_tipo == 'Documento' && widget.onTipoDetectado != null) {
-          final rutaParaCallback = processed.path;
-          final cb = widget.onTipoDetectado!;
-          ImageHelper.detectarTipoEnBackground(
-            processed,
-            onResultado: (tipoDetectado) => cb(rutaParaCallback, tipoDetectado),
-          );
-        }
-
-        // Se agrega directamente de una sola vez sin pedir confirmación
-        if (mounted) {
-          Navigator.pop(context, 1);
-        }
-      }
+      // NO llamar Navigator.pop — el sheet se queda abierto para más fotos.
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('Error al tomar foto: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error de camara: $e')),
+        );
       }
     } finally {
-      if (mounted && _cargando) {
-        setState(() => _cargando = false);
-      }
+      if (mounted) setState(() => _cargando = false);
     }
   }
 
-  /// Permite seleccionar múltiples imágenes de la galería y agregarlas todas de una vez.
+  /// Permite seleccionar multiples imagenes de la galeria de una sola vez
   Future<void> _elegirFotosGaleria() async {
     if (_cargando) return;
     setState(() {
       _cargando = true;
-      _mensajeCarga = 'Abriendo galería...';
+      _mensajeCarga = 'Abriendo galeria...';
     });
     try {
       final picker = ImagePicker();
@@ -1448,47 +1839,37 @@ class _FotoContinuaSheetState extends State<_FotoContinuaSheet> {
         return;
       }
 
-      final total = pickedList.length;
       final desc = _descCtrl.text.trim();
       final procesadas = <File>[];
 
-      for (int i = 0; i < total; i++) {
+      for (int i = 0; i < pickedList.length; i++) {
         if (!mounted) break;
-        setState(() {
-          _mensajeCarga = 'Procesando foto ${i + 1} de $total...';
-        });
-
         final original = File(pickedList[i].path);
-        File? processed;
-        if (_tipo == 'Documento') {
-          processed = await ImageHelper.compressDocument(original);
-        } else {
-          processed = await ImageHelper.compressImage(original);
-        }
+        final permanente = await FotoStorageService.guardarFotoPermanente(
+          original,
+          prefijo: _tipo.toLowerCase(),
+        );
+        procesadas.add(permanente);
 
-        if (processed != null) {
-          procesadas.add(processed);
-          if (widget.onFotosCapturadas == null) {
-            widget.onFotoCapturada(processed, _tipo, desc);
-          }
-
-          if (_tipo == 'Documento' && widget.onTipoDetectado != null) {
-            final rutaParaCallback = processed.path;
-            final cb = widget.onTipoDetectado!;
-            ImageHelper.detectarTipoEnBackground(
-              processed,
-              onResultado: (tipoDetectado) =>
-                  cb(rutaParaCallback, tipoDetectado),
-            );
-          }
+        if (_tipo == 'Documento' && widget.onTipoDetectado != null) {
+          final rutaParaCallback = permanente.path;
+          final cb = widget.onTipoDetectado!;
+          ImageHelper.detectarTipoEnBackground(
+            permanente,
+            onResultado: (tipoDetectado) =>
+                cb(rutaParaCallback, tipoDetectado),
+          );
         }
       }
 
       if (widget.onFotosCapturadas != null && procesadas.isNotEmpty) {
         widget.onFotosCapturadas!(procesadas, _tipo, desc);
+      } else {
+        for (final f in procesadas) {
+          widget.onFotoCapturada(f, _tipo, desc);
+        }
       }
 
-      // Se agregan todas de una sola vez y se cierra el selector
       if (mounted) {
         Navigator.pop(context, procesadas.length);
       }
@@ -1622,41 +2003,87 @@ class _FotoContinuaSheetState extends State<_FotoContinuaSheet> {
           else ...[
             ElevatedButton.icon(
               icon: const Icon(Icons.camera_alt, color: Colors.white),
-              label: const Text('Tomar foto con camara',
-                  style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 15,
-                      fontWeight: FontWeight.bold)),
+              label: const Text(
+                'Camara continua (sin confirmacion)',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 15,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
               style: ElevatedButton.styleFrom(
-                  backgroundColor: _color,
-                  minimumSize: const Size(double.infinity, 52),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10))),
-              onPressed: _tomarFotoCamara,
+                backgroundColor: _color,
+                minimumSize: const Size(double.infinity, 52),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+              onPressed: () {
+                if (widget.onAbrirCamaraContinua != null) {
+                  final tipo = _tipo;
+                  final desc = _descCtrl.text.trim();
+                  final cb = widget.onAbrirCamaraContinua!;
+                  Navigator.pop(context);
+                  cb(tipo, desc);
+                } else {
+                  _tomarFotoCamara();
+                }
+              },
             ),
-            const SizedBox(height: 10),
-            OutlinedButton.icon(
-              icon: Icon(Icons.photo_library, color: _color),
-              label: Text('Elegir de galeria (varias a la vez)',
-                  style: TextStyle(
-                      color: _color,
-                      fontSize: 15,
-                      fontWeight: FontWeight.bold)),
-              style: OutlinedButton.styleFrom(
-                  side: BorderSide(color: _color, width: 2),
-                  minimumSize: const Size(double.infinity, 52),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10))),
-              onPressed: _elegirFotosGaleria,
+            Padding(
+              padding: const EdgeInsets.only(top: 6, bottom: 4),
+              child: Text(
+                'Dispara fotos seguidas con un toque, sin aceptar cada toma. Al terminar presiona Listo.',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 11,
+                  color: Colors.grey.shade600,
+                  fontStyle: FontStyle.italic,
+                ),
+              ),
             ),
             const SizedBox(height: 8),
-            SizedBox(
-              width: double.infinity,
-              child: TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: const Text('Cancelar',
-                    style: TextStyle(fontSize: 14, color: Colors.grey)),
+            OutlinedButton.icon(
+              icon: Icon(Icons.photo_library, color: _color),
+              label: Text(
+                'Elegir de galeria (varias a la vez)',
+                style: TextStyle(
+                  color: _color,
+                  fontSize: 15,
+                  fontWeight: FontWeight.bold,
+                ),
               ),
+              style: OutlinedButton.styleFrom(
+                side: BorderSide(color: _color, width: 2),
+                minimumSize: const Size(double.infinity, 52),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+              onPressed: _elegirFotosGaleria,
+            ),
+            const SizedBox(height: 4),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                TextButton(
+                  onPressed: _tomarFotoCamara,
+                  child: Text(
+                    'Camara del sistema',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: Colors.grey.shade600,
+                    ),
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text(
+                    'Cerrar',
+                    style: TextStyle(fontSize: 14, color: Colors.grey),
+                  ),
+                ),
+              ],
             ),
           ],
         ]),

@@ -10,6 +10,7 @@
 //   - Tooltip de reporte cambiado a "Compartir .integra"
 // ============================================================
 
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:hive_flutter/hive_flutter.dart';
@@ -19,6 +20,8 @@ import '../services/pdf_service_reporte.dart';
 import '../services/pdf_service_previo.dart';
 import '../services/export_service.dart';
 import '../services/export_service_previo.dart';
+import '../services/drive_backup_service.dart';
+import '../services/usuario_service.dart';
 import 'nuevo_previo_screen.dart';
 import 'previo_detalle_screen.dart';
 import 'nuevo_reporte_screen.dart';
@@ -90,11 +93,42 @@ class _HomeScreenState extends State<HomeScreen>
           title: const Text('Integra Del Centro'),
           automaticallyImplyLeading: false,
           actions: [
-            // IconButton(
-             // icon: const Icon(Icons.info_outline),
-             // tooltip: 'Acerca de',
-             // onPressed: _mostrarAcercaDe,
-          // ),
+            ValueListenableBuilder<DriveSyncState>(
+              valueListenable: DriveBackupService.estado,
+              builder: (ctx, st, _) {
+                if (st.sincronizando) {
+                  return IconButton(
+                    tooltip: st.mensaje,
+                    onPressed: () => _mostrarPanelDrive(context),
+                    icon: const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.2,
+                        color: Colors.white,
+                      ),
+                    ),
+                  );
+                }
+                final IconData icono;
+                final Color colorIcono;
+                if (!st.conectado) {
+                  icono = Icons.cloud_off;
+                  colorIcono = Colors.white70;
+                } else if (st.pendientes > 0) {
+                  icono = Icons.cloud_upload;
+                  colorIcono = Colors.amber.shade200;
+                } else {
+                  icono = Icons.cloud_done;
+                  colorIcono = Colors.greenAccent.shade200;
+                }
+                return IconButton(
+                  tooltip: 'Respaldo en Google Drive',
+                  icon: Icon(icono, color: colorIcono),
+                  onPressed: () => _mostrarPanelDrive(context),
+                );
+              },
+            ),
           ],
           bottom: TabBar(
             controller: _tabController,
@@ -136,6 +170,311 @@ class _HomeScreenState extends State<HomeScreen>
         ),
       ),
     );
+  }
+
+  void _mostrarPanelDrive(BuildContext context) {
+    DriveBackupService.actualizarContadores();
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetCtx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+            child: ValueListenableBuilder<DriveSyncState>(
+              valueListenable: DriveBackupService.estado,
+              builder: (ctx, st, _) {
+                final carpetaUsuario =
+                    DriveBackupService.obtenerNombreCarpetaUsuario();
+                final carpetaMesActual =
+                    DriveBackupService.obtenerNombreCarpetaMes(DateTime.now());
+
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          st.conectado ? Icons.cloud_done : Icons.cloud_outlined,
+                          color: st.conectado
+                              ? Colors.green.shade700
+                              : const Color(0xFF003087),
+                          size: 28,
+                        ),
+                        const SizedBox(width: 12),
+                        const Expanded(
+                          child: Text(
+                            'Respaldo Mensual en Google Drive',
+                            style: TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.close),
+                          onPressed: () => Navigator.pop(sheetCtx),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: Colors.blue.shade50,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: Colors.blue.shade100),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              const Icon(
+                                Icons.folder_shared_outlined,
+                                size: 18,
+                                color: Color(0xFF003087),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  'Ruta en Drive: $carpetaUsuario / $carpetaMesActual',
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.bold,
+                                    color: Color(0xFF003087),
+                                  ),
+                                ),
+                              ),
+                              TextButton(
+                                onPressed: () =>
+                                    _editarNombreUsuario(context),
+                                style: TextButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                                child: const Text(
+                                  'Editar nombre',
+                                  style: TextStyle(fontSize: 11),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Cada previo se guarda en PDF dentro de la carpeta del mes correspondiente. '
+                            'Los previos locales cumplen ciclo de 1 mes (30 dias) y solo liberan espacio '
+                            'despues de confirmar que su PDF ya esta respaldado en Drive.',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: Colors.grey.shade700,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _chipResumenDrive(
+                            'Respaldados',
+                            '${st.respaldados}',
+                            Colors.green.shade700,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: _chipResumenDrive(
+                            'Pendientes',
+                            '${st.pendientes}',
+                            st.pendientes > 0
+                                ? Colors.orange.shade800
+                                : Colors.grey.shade600,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      st.mensaje,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    if (st.error != null && st.error!.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: Colors.red.shade50,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: Colors.red.shade200),
+                        ),
+                        child: Text(
+                          st.error!,
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: Colors.red.shade800,
+                          ),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 16),
+                    if (!st.conectado)
+                      ElevatedButton.icon(
+                        onPressed: st.sincronizando
+                            ? null
+                            : () => DriveBackupService.conectarGoogleDrive(),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF003087),
+                          minimumSize: const Size(double.infinity, 50),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
+                        icon: const Icon(Icons.login, color: Colors.white),
+                        label: const Text(
+                          'Vincular cuenta de Google Drive',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 15,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      )
+                    else ...[
+                      ElevatedButton.icon(
+                        onPressed: st.sincronizando
+                            ? null
+                            : () => DriveBackupService.sincronizarPendientes(),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.green.shade700,
+                          minimumSize: const Size(double.infinity, 50),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
+                        icon: st.sincronizando
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : const Icon(
+                                Icons.cloud_upload,
+                                color: Colors.white,
+                              ),
+                        label: Text(
+                          st.sincronizando
+                              ? 'Subiendo PDFs a Drive...'
+                              : 'Respaldar pendientes ahora (${st.pendientes})',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 14,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      TextButton(
+                        onPressed: st.sincronizando
+                            ? null
+                            : () => DriveBackupService.desconectarGoogleDrive(),
+                        child: Text(
+                          'Desvincular cuenta (${st.emailConectado})',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: Colors.grey,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                );
+              },
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _chipResumenDrive(String titulo, String valor, Color color) {
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: color.withValues(alpha: 0.3)),
+      ),
+      child: Column(
+        children: [
+          Text(
+            valor,
+            style: TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.bold,
+              color: color,
+            ),
+          ),
+          Text(
+            titulo,
+            style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _editarNombreUsuario(BuildContext context) async {
+    final ctrl = TextEditingController(
+      text: UsuarioService.obtenerNombre() ?? '',
+    );
+    final nuevo = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Nombre para carpeta en Drive'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          textCapitalization: TextCapitalization.words,
+          decoration: const InputDecoration(
+            labelText: 'Nombre completo',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancelar'),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              if (ctrl.text.trim().length >= 3) {
+                Navigator.pop(ctx, ctrl.text.trim());
+              }
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF003087),
+            ),
+            child: const Text('Guardar', style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+    if (nuevo != null && nuevo.isNotEmpty) {
+      await UsuarioService.guardarNombre(nuevo);
+      if (mounted) setState(() {});
+      DriveBackupService.actualizarContadores();
+    }
   }
 
   void _mostrarAcercaDe() {
@@ -233,6 +572,79 @@ class _PreviosTab extends StatelessWidget {
         onChanged: onSearch,
         onClear: onClear,
       ),
+      ValueListenableBuilder<DriveSyncState>(
+        valueListenable: DriveBackupService.estado,
+        builder: (ctx, st, _) {
+          if (st.sincronizando) {
+            return Container(
+              width: double.infinity,
+              color: Colors.blue.shade50,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+              child: Row(
+                children: [
+                  const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      st.mensaje,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Colors.blue.shade900,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            );
+          }
+          if (!st.conectado && st.pendientes > 0) {
+            return Container(
+              width: double.infinity,
+              color: Colors.amber.shade50,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.cloud_off,
+                    size: 16,
+                    color: Colors.amber.shade900,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Conecta Google Drive arriba para respaldar ${st.pendientes} previo(s) en PDF',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: Colors.amber.shade900,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () => DriveBackupService.conectarGoogleDrive(),
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    child: const Text(
+                      'Conectar',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          }
+          return const SizedBox.shrink();
+        },
+      ),
       const Divider(height: 1),
       Expanded(
         child: ValueListenableBuilder(
@@ -294,6 +706,7 @@ class _PreviosTab extends StatelessWidget {
       if (context.mounted) Navigator.pop(context);
     }
     if (nuevoId != null && context.mounted) {
+      unawaited(DriveBackupService.sincronizarPendientes());
       final data = Hive.box('previos').get(nuevoId) as Map;
       Navigator.push(
         context,
@@ -470,6 +883,7 @@ class _PrevioCard extends StatelessWidget {
               'House: ${data['house']}',
             '${fotos.length} foto(s)',
             data['fecha']?.substring(0, 10) ?? '',
+            data['driveRespaldado'] == true ? 'En Drive' : 'Pendiente Drive',
           ].join(' · '),
           style: const TextStyle(fontSize: 12),
         ),

@@ -43,3 +43,7 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Local APKs (>100 MB) and temporary scratch scripts
+/releases/*.apk
+/scratch/

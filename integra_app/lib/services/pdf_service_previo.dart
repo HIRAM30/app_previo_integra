@@ -32,7 +32,7 @@ class PdfServicePrevio {
   // ── Capacidad (ajustables) ──────────────────────────────────
   /// Fotos maximas dentro de un mismo archivo PDF. Si el previo tiene
   /// mas, se divide automaticamente en partes.
-  static const int _maxFotosPorPdf = 200;
+  static const int _maxFotosPorPdf = 400;
 
   /// Desde esta cantidad de fotos se reducen (resolucion/calidad)
   /// antes de meterlas al PDF para ahorrar memoria.
@@ -341,6 +341,10 @@ class PdfServicePrevio {
   // Construye UNA parte del PDF en un isolate y la escribe a disco.
   // Devuelve la ruta del archivo (no los bytes).
   // ───────────────────────────────────────────────────────────
+  @visibleForTesting
+  static Future<String?> construirPdfPrevioParaTest(Map<String, dynamic> args) =>
+      _construirPdfPrevioEnIsolate(args);
+
   static Future<String?> _construirPdfPrevioEnIsolate(
     Map<String, dynamic> args,
   ) async {
@@ -685,7 +689,7 @@ class PdfServicePrevio {
             ),
           pw.Expanded(
             child: pw.Container(
-              color: PdfColors.black,
+              color: PdfColors.white,
               child: pw.Center(
                 child: imagen != null
                     ? pw.Image(imagen, fit: pw.BoxFit.contain)
@@ -702,7 +706,7 @@ class PdfServicePrevio {
           pw.Container(
             width: double.infinity,
             padding: const pw.EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            color: PdfColor.fromInt(0xFF1A1A1A),
+            color: const PdfColor(0.96, 0.96, 0.96),
             child: desc.isNotEmpty
                 ? pw.Row(
                     crossAxisAlignment: pw.CrossAxisAlignment.center,
@@ -713,7 +717,7 @@ class PdfServicePrevio {
                         child: pw.Text(
                           desc,
                           style: const pw.TextStyle(
-                            color: PdfColors.white,
+                            color: PdfColors.grey900,
                             fontSize: 10,
                           ),
                         ),
@@ -855,6 +859,157 @@ class PdfServicePrevio {
     if (tipo == 'Averia') return _rojo;
     if (tipo == 'Mercancia') return _azul;
     return _naranja;
+  }
+
+  /// Genera los archivos PDF del previo en segundo plano (sin abrir menu Compartir
+  /// ni requerir BuildContext). Ideal para respaldo automatico en Google Drive.
+  static Future<List<File>> generarArchivosPdfSilencioso(
+    Map previo, {
+    Directory? directorioSalida,
+  }) async {
+    Directory? tmpDir;
+    try {
+      final fotosPaths = List<String>.from(previo['fotos'] ?? []);
+      final tipos = List<String>.from(previo['fotosTipos'] ?? []);
+      final descs = List<String>.from(previo['fotosDescripciones'] ?? []);
+      final fotoBloques = List<String>.from(previo['fotosBloques'] ?? []);
+      final secciones = List<Map>.from(previo['secciones'] ?? []);
+      final partidas = List<Map>.from(
+        previo['partidas'] ?? previo['particiones'] ?? [],
+      );
+
+      final tipoBulto =
+          (previo['tiposBulto'] is List &&
+              (previo['tiposBulto'] as List).isNotEmpty)
+          ? (previo['tiposBulto'] as List).join(', ')
+          : (previo['tipoBulto'] ?? '');
+
+      final cabecera = <String, dynamic>{
+        'referencia': previo['referencia'] ?? '',
+        'cliente': previo['cliente'] ?? '',
+        'almacen': previo['almacen'] ?? '',
+        'house': previo['house'] ?? '',
+        'fecha': previo['fecha'] ?? '',
+        'observaciones': previo['observaciones'] ?? '',
+        'tipoBulto': tipoBulto,
+        'vieneConFactura': previo['vieneConFactura'] ?? '',
+        'aduana': previo['aduana']?.toString() ?? '',
+        'patente': previo['patente']?.toString() ?? '',
+        'tipoOperacion': previo['tipoOperacion']?.toString() ?? '',
+        'contenedor': previo['contenedor']?.toString() ?? '',
+        'sello': previo['sello']?.toString() ?? '',
+        'verificador': previo['verificador']?.toString() ?? '',
+        'numSecciones': secciones.length,
+        'numPartidas': partidas.length,
+      };
+
+      final prep = _prepararFotos(
+        fotosPaths: fotosPaths,
+        tipos: tipos,
+        descs: descs,
+        fotoBloques: fotoBloques,
+        secciones: secciones,
+        partidas: partidas,
+      );
+      final validas = prep.fotos;
+      if (validas.isEmpty) {
+        return <File>[];
+      }
+
+      Directory outDir;
+      if (directorioSalida != null) {
+        outDir = directorioSalida;
+      } else {
+        try {
+          final baseTmp = await getTemporaryDirectory();
+          outDir = Directory('${baseTmp.path}/drive_pdfs');
+        } catch (_) {
+          outDir = Directory('${Directory.systemTemp.path}/drive_pdfs');
+        }
+      }
+      if (!await outDir.exists()) {
+        await outDir.create(recursive: true);
+      }
+
+      final ref = '${previo['referencia'] ?? 'Previo'}'.replaceAll(
+        RegExp(r'[^a-zA-Z0-9_-]'),
+        '_',
+      );
+      final fechaRaw = (previo['fecha'] ?? '').toString();
+      final fechaCorta = fechaRaw.length >= 10
+          ? fechaRaw.substring(0, 10)
+          : DateTime.now().toIso8601String().substring(0, 10);
+
+      final totalFotos = validas.length;
+      final totalPartes = (totalFotos / _maxFotosPorPdf).ceil();
+      final reducir = totalFotos > _umbralReduccion;
+
+      if (reducir) {
+        Directory base;
+        try {
+          base = await getTemporaryDirectory();
+        } catch (_) {
+          base = Directory.systemTemp;
+        }
+        tmpDir = await base.createTemp('pdf_drive_');
+      }
+
+      final archivos = <File>[];
+      for (var p = 0; p < totalPartes; p++) {
+        final ini = p * _maxFotosPorPdf;
+        final fin = math.min(ini + _maxFotosPorPdf, totalFotos);
+
+        final fotosParte = <Map<String, dynamic>>[];
+        for (var i = ini; i < fin; i++) {
+          final f = Map<String, dynamic>.from(validas[i]);
+          if (reducir) {
+            f['path'] = await _reducirFoto(
+              f['path'] as String,
+              tmpDir!.path,
+              i,
+            );
+          }
+          fotosParte.add(f);
+        }
+
+        final sufijo = totalPartes > 1 ? '_parte${p + 1}de$totalPartes' : '';
+        final outPath = '${outDir.path}/Previo_${ref}_$fechaCorta$sufijo.pdf';
+
+        final String? resultado = await compute(
+          _construirPdfPrevioEnIsolate,
+          <String, dynamic>{
+            ...cabecera,
+            'outPath': outPath,
+            'fotos': fotosParte,
+            'fotosIndice': p == 0 ? validas : <Map<String, dynamic>>[],
+            'offset': ini,
+            'totalFotos': totalFotos,
+            'parte': p + 1,
+            'totalPartes': totalPartes,
+          },
+        );
+
+        if (resultado == null || !File(resultado).existsSync()) {
+          throw Exception('No se pudo generar la parte ${p + 1} del PDF');
+        }
+        archivos.add(File(resultado));
+
+        if (reducir && tmpDir != null) {
+          try {
+            await tmpDir.delete(recursive: true);
+            await tmpDir.create(recursive: true);
+          } catch (_) {}
+        }
+      }
+
+      return archivos;
+    } finally {
+      if (tmpDir != null) {
+        try {
+          await tmpDir.delete(recursive: true);
+        } catch (_) {}
+      }
+    }
   }
 }
 

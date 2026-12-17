@@ -1,7 +1,7 @@
 name: previo_aduanal
 description: "Sistema Aduanal Integral - Integra Del Centro S.C."
 publish_to: 'none'
-version: 3.0.0+3
+version: 3.2.0+5
 
 environment:
   sdk: ^3.7.0
@@ -26,6 +26,8 @@ dependencies:
     git:
       url: https://github.com/KasemJaffer/receive_sharing_intent
       ref: 2cea396843cd3ab1b5ec4334be4233864637874e
+  camera: ^0.12.0+2
+  google_sign_in: 6.2.2
 
 dev_dependencies:
   flutter_test:

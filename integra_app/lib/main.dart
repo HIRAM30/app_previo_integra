@@ -34,7 +34,7 @@ import 'services/export_service.dart';
 const String _fechaExpiracion = '2027-12-31';
 
 /// Versión visible en la pantalla de Acerca de
-const String kVersionApp = '3.0';
+const String kVersionApp = '3.2';
 
 /// ═══ Variables globales para manejar archivos entrantes ═══
 StreamSubscription? _intentSub;

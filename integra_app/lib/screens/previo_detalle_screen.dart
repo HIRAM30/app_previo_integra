@@ -607,8 +607,9 @@ class _PrevioDetalleScreenState extends State<PrevioDetalleScreen> {
                                 Image.file(
                                   File(path),
                                   fit: BoxFit.cover,
-                                  cacheHeight: 180,
-                                  cacheWidth: 180,
+                                  cacheWidth: 200,
+                                  gaplessPlayback: true,
+                                  filterQuality: FilterQuality.low,
                                   errorBuilder: (_, __, ___) => Container(
                                     color: Colors.grey.shade200,
                                     child: const Icon(Icons.broken_image,

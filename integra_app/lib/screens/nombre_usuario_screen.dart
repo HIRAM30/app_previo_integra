@@ -76,8 +76,8 @@ class _NombreUsuarioScreenState extends State<NombreUsuarioScreen> {
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    'Se usara para identificar quien inicio cada Previo en este '
-                    'telefono. Solo se pide una vez.',
+                    'Se usara para identificar tus Previos y crear tu carpeta '
+                    'de respaldo mensual en Google Drive.',
                     textAlign: TextAlign.center,
                     style: TextStyle(fontSize: 13, color: Colors.grey.shade600),
                   ),
